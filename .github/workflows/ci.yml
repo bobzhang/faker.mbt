@@ -32,6 +32,7 @@ jobs:
       - name: Format
         run: moon fmt --check
       - name: Interfaces are up to date
+        if: matrix.moonbit == 'pre-release'
         run: |
           moon info
           git diff --exit-code
@@ -76,6 +77,8 @@ jobs:
           node scripts/generate-parity.mjs
           node scripts/generate-locale-parity.mjs
           moon fmt
-          moon info
+          if [ "${{ matrix.moonbit }}" = "pre-release" ]; then
+            moon info
+          fi
       - name: Generated files match the pinned upstream
         run: git diff --exit-code
