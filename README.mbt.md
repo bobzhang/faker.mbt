@@ -137,7 +137,7 @@ moon info
 The `.repos/` source checkout is ignored. Generated datasets and test fixtures
 are committed, so ordinary builds and tests work without it. With the pinned
 checkout available, rebuild generated files using Node.js with TypeScript
-stripping support and Python 3:
+stripping support and MoonBit:
 
 ```sh
 node scripts/generate-locales.mjs
@@ -145,9 +145,9 @@ node scripts/generate-transliteration.mjs
 node scripts/generate-slugify.mjs
 node scripts/generate-case-data.mjs
 node scripts/generate-finance-data.mjs
-python3 scripts/generate-data-methods.py
-python3 scripts/api-coverage.py
-python3 scripts/generate-template-dispatch.py
+moon run --target native scripts/generate-data-methods.mbtx
+moon run --target native scripts/api-coverage.mbtx
+moon run --target native scripts/generate-template-dispatch.mbtx
 node scripts/generate-parity.mjs
 node scripts/generate-locale-parity.mjs
 moon fmt

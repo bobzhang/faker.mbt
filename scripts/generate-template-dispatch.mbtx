@@ -1,0 +1,243 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+}
+----
+
+///|
+/// Generate the no-argument template method whitelist from the mapped public API.
+fn is_word_char(c : Char) -> Bool {
+  (c >= 'a' && c <= 'z') ||
+  (c >= 'A' && c <= 'Z') ||
+  (c >= '0' && c <= '9') ||
+  c == '_'
+}
+
+///|
+fn is_ret_char(c : Char) -> Bool {
+  is_word_char(c) || c == '[' || c == ']' || c == '.' || c == '@'
+}
+
+///|
+fn is_ws(c : Char) -> Bool {
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+///|
+fn slice_chars(chars : Array[Char], start : Int32, end : Int32) -> String {
+  let out = StringBuilder()
+  for i = start; i < end; i = i + 1 {
+    out.write_char(chars[i])
+  }
+  out.to_string()
+}
+
+///|
+fn matches_at(chars : Array[Char], pos : Int32, literal : Array[Char]) -> Bool {
+  if pos + literal.length() > chars.length() {
+    return false
+  }
+  for i = 0; i < literal.length(); i = i + 1 {
+    if chars[pos + i] != literal[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn strip_line_comments(text : String) -> Array[Char] {
+  let chars = text.to_array()
+  let n = chars.length()
+  let out : Array[Char] = []
+  let mut i = 0
+  while i < n {
+    if chars[i] == '/' && i + 1 < n && chars[i + 1] == '/' {
+      i += 2
+      while i < n && chars[i] != '\n' {
+        i += 1
+      }
+    } else {
+      out.push(chars[i])
+      i += 1
+    }
+  }
+  out
+}
+
+///|
+/// Check whether `args` contains a required argument matching `,\s*\w+\s*:`.
+fn has_required_arg(args : String) -> Bool {
+  let chars = strip_line_comments(args)
+  let n = chars.length()
+  let mut i = 0
+  while i < n {
+    if chars[i] == ',' {
+      let mut j = i + 1
+      while j < n && is_ws(chars[j]) {
+        j += 1
+      }
+      let word_start = j
+      while j < n && is_word_char(chars[j]) {
+        j += 1
+      }
+      if j > word_start {
+        while j < n && is_ws(chars[j]) {
+          j += 1
+        }
+        if j < n && chars[j] == ':' {
+          return true
+        }
+      }
+    }
+    i += 1
+  }
+  false
+}
+
+///|
+/// Scan `pub fn Faker::(\w+)\(([^{}]*?)\) -> ([\w\[\].@]+) raise\s*\{`
+fn scan_signatures(source : String) -> Map[String, String] {
+  let signatures : Map[String, String] = Map([])
+  let chars = source.to_array()
+  let n = chars.length()
+  let prefix = "pub fn Faker::".to_array()
+  let arrow = ") -> ".to_array()
+  let raise_kw = " raise".to_array()
+  let mut i = 0
+  while i < n {
+    if !matches_at(chars, i, prefix) {
+      i += 1
+      continue
+    }
+    let name_start = i + prefix.length()
+    let mut j = name_start
+    while j < n && is_word_char(chars[j]) {
+      j += 1
+    }
+    if j == name_start || j >= n || chars[j] != '(' {
+      i += 1
+      continue
+    }
+    let name = slice_chars(chars, name_start, j)
+    let args_start = j + 1
+    let mut k = args_start
+    let mut matched = false
+    while k < n && chars[k] != '{' && chars[k] != '}' {
+      if matches_at(chars, k, arrow) {
+        let ret_start = k + arrow.length()
+        let mut r = ret_start
+        while r < n && is_ret_char(chars[r]) {
+          r += 1
+        }
+        if r > ret_start && matches_at(chars, r, raise_kw) {
+          let mut b = r + raise_kw.length()
+          while b < n && is_ws(chars[b]) {
+            b += 1
+          }
+          if b < n && chars[b] == '{' {
+            let args = slice_chars(chars, args_start, k)
+            let ret = slice_chars(chars, ret_start, r)
+            if !has_required_arg(args) {
+              signatures[name] = ret
+            }
+            i = b + 1
+            matched = true
+            break
+          }
+        }
+      }
+      k += 1
+    }
+    if !matched {
+      i += 1
+    }
+  }
+  signatures
+}
+
+///|
+/// Scan `\| `([\w.]+)` \| `Faker::(\w+)` \|` from `API.md`.
+fn scan_api_rows(api_md : String) -> Array[(String, String)] {
+  let rows : Array[(String, String)] = []
+  let chars = api_md.to_array()
+  let n = chars.length()
+  let start_pat = "| `".to_array()
+  let mid_pat = "` | `Faker::".to_array()
+  let end_pat = "` |".to_array()
+  let mut i = 0
+  while i < n {
+    if !matches_at(chars, i, start_pat) {
+      i += 1
+      continue
+    }
+    let key_start = i + start_pat.length()
+    let mut j = key_start
+    while j < n && (is_word_char(chars[j]) || chars[j] == '.') {
+      j += 1
+    }
+    if j == key_start || !matches_at(chars, j, mid_pat) {
+      i += 1
+      continue
+    }
+    let key = slice_chars(chars, key_start, j)
+    let name_start = j + mid_pat.length()
+    let mut k = name_start
+    while k < n && is_word_char(chars[k]) {
+      k += 1
+    }
+    if k > name_start && matches_at(chars, k, end_pat) {
+      let name = slice_chars(chars, name_start, k)
+      rows.push((key, name))
+      i = k + end_pat.length()
+    } else {
+      i += 1
+    }
+  }
+  rows
+}
+
+///|
+fn main {
+  let root_files = @fs.readdir(".")
+  root_files.sort_by(String::lexical_compare)
+  let sources : Array[String] = []
+  for name in root_files {
+    if name.has_suffix(".mbt") && name != "template_dispatch.mbt" {
+      sources.push(@fs.read_text(name))
+    }
+  }
+  let signatures = scan_signatures(sources.join("\n"))
+  let rows = scan_api_rows(@fs.read_text("API.md"))
+  let lines : Array[String] = []
+  let keys : Array[String] = []
+  for row in rows {
+    let (key, name) = row
+    guard signatures.get(name) is Some(ret) else { continue }
+    let expr = if ret == "String" {
+      "self.\{name}()"
+    } else if ret
+      is ("Int" | "Int32" | "Int64" | "Double" | "Bool" | "@bigint.BigInt") {
+      "self.\{name}().to_string()"
+    } else {
+      continue
+    }
+    lines.push("    \"\{key}\" => Some(\{expr})")
+    keys.push(key)
+  }
+  lines.push(
+    "    \"science.chemical_element.name\" => Some(self.science_chemical_element().name)",
+  )
+  keys.push("science.chemical_element.name")
+  let has_lines : Array[String] = []
+  for key in keys {
+    has_lines.push("    \"\{key}\" => true")
+  }
+  let out = "// Generated supported template method whitelist.\n///|\nfn Faker::dispatch_template(self : Faker, key : String) -> String? raise {\n  match key {\n" +
+    lines.join("\n") +
+    "\n    _ => None\n  }\n}\n\n///|\nfn template_has_method(key : String) -> Bool {\n  match key {\n" +
+    has_lines.join("\n") +
+    "\n    _ => false\n  }\n}\n"
+  @fs.write_text("template_dispatch.mbt", out)
+  println("Generated \{keys.length()} template methods.")
+}
