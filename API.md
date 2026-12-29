@@ -1,6 +1,6 @@
 # Upstream API index
 
-Generated from the pinned checkout by `python3 scripts/api-coverage.py`.
+Generated from the pinned checkout by `moon run --target native scripts/api-coverage.mbtx`.
 Names describe the corresponding entry point; this is an API coverage inventory,
 not a claim that every TypeScript overload or option is identical. See README.mbt.md
 for intentional MoonBit adaptations and `pkg.generated.mbti` for signatures.

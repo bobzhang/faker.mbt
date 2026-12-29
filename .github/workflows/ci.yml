@@ -71,9 +71,9 @@ jobs:
           node scripts/generate-slugify.mjs
           node scripts/generate-case-data.mjs
           node scripts/generate-finance-data.mjs
-          python3 scripts/generate-data-methods.py
-          python3 scripts/api-coverage.py
-          python3 scripts/generate-template-dispatch.py
+          moon run --target native scripts/generate-data-methods.mbtx
+          moon run --target native scripts/api-coverage.mbtx
+          moon run --target native scripts/generate-template-dispatch.mbtx
           node scripts/generate-parity.mjs
           node scripts/generate-locale-parity.mjs
           moon fmt

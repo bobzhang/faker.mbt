@@ -1,0 +1,294 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/json",
+}
+----
+
+///|
+/// Generate direct data samplers; compound algorithms are maintained by hand.
+priv struct FieldSpec {
+  field : String
+  key : String
+  typ : String
+}
+
+///|
+priv struct RecordSpec {
+  path : String
+  typ : String
+  fields : Array[FieldSpec]
+}
+
+///|
+let record_specs : Array[RecordSpec] = [
+  {
+    path: "airline.airline",
+    typ: "Airline",
+    fields: [
+      { field: "name", key: "name", typ: "String", },
+      { field: "iata_code", key: "iataCode", typ: "String", },
+    ],
+  },
+  {
+    path: "airline.airplane",
+    typ: "Airplane",
+    fields: [
+      { field: "name", key: "name", typ: "String", },
+      { field: "iata_type_code", key: "iataTypeCode", typ: "String", },
+    ],
+  },
+  {
+    path: "airline.airport",
+    typ: "Airport",
+    fields: [
+      { field: "name", key: "name", typ: "String", },
+      { field: "iata_code", key: "iataCode", typ: "String", },
+    ],
+  },
+  {
+    path: "finance.currency",
+    typ: "Currency",
+    fields: [
+      { field: "name", key: "name", typ: "String", },
+      { field: "code", key: "code", typ: "String", },
+      { field: "symbol", key: "symbol", typ: "String", },
+      { field: "numeric_code", key: "numericCode", typ: "String", },
+    ],
+  },
+  {
+    path: "location.language",
+    typ: "Language",
+    fields: [
+      { field: "name", key: "name", typ: "String", },
+      { field: "alpha2", key: "alpha2", typ: "String", },
+      { field: "alpha3", key: "alpha3", typ: "String", },
+    ],
+  },
+  {
+    path: "science.chemical_element",
+    typ: "ChemicalElement",
+    fields: [
+      { field: "symbol", key: "symbol", typ: "String", },
+      { field: "name", key: "name", typ: "String", },
+      { field: "atomic_number", key: "atomicNumber", typ: "Int32", },
+    ],
+  },
+  {
+    path: "science.unit",
+    typ: "ScienceUnit",
+    fields: [
+      { field: "name", key: "name", typ: "String", },
+      { field: "symbol", key: "symbol", typ: "String", },
+    ],
+  },
+]
+
+///|
+fn find_record(path : String) -> RecordSpec? {
+  for spec in record_specs {
+    if spec.path == path {
+      return Some(spec)
+    }
+  }
+  None
+}
+
+///|
+fn is_word_char(c : Char) -> Bool {
+  (c >= 'a' && c <= 'z') ||
+  (c >= 'A' && c <= 'Z') ||
+  (c >= '0' && c <= '9') ||
+  c == '_'
+}
+
+///|
+fn is_ws(c : Char) -> Bool {
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+///|
+fn slice_chars(chars : Array[Char], start : Int32, end : Int32) -> String {
+  let out = StringBuilder()
+  for i = start; i < end; i = i + 1 {
+    out.write_char(chars[i])
+  }
+  out.to_string()
+}
+
+///|
+fn matches_at(chars : Array[Char], pos : Int32, literal : Array[Char]) -> Bool {
+  if pos + literal.length() > chars.length() {
+    return false
+  }
+  for i = 0; i < literal.length(); i = i + 1 {
+    if chars[pos + i] != literal[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Match `return helpersArrayElement(\s*fakerCore,\s*fakerCore\.locale\.([\w.]+)\s*);`
+fn find_locale_path(source : String) -> String? {
+  let chars = source.to_array()
+  let n = chars.length()
+  let prefix = "return helpersArrayElement(".to_array()
+  let arg1 = "fakerCore,".to_array()
+  let arg2 = "fakerCore.locale.".to_array()
+  let suffix = ");".to_array()
+  let mut i = 0
+  while i < n {
+    if !matches_at(chars, i, prefix) {
+      i += 1
+      continue
+    }
+    let mut j = i + prefix.length()
+    while j < n && is_ws(chars[j]) {
+      j += 1
+    }
+    if !matches_at(chars, j, arg1) {
+      i += 1
+      continue
+    }
+    j += arg1.length()
+    while j < n && is_ws(chars[j]) {
+      j += 1
+    }
+    if !matches_at(chars, j, arg2) {
+      i += 1
+      continue
+    }
+    j += arg2.length()
+    let start = j
+    while j < n && (is_word_char(chars[j]) || chars[j] == '.') {
+      j += 1
+    }
+    if j == start {
+      i += 1
+      continue
+    }
+    let path_end = j
+    while j < n && is_ws(chars[j]) {
+      j += 1
+    }
+    if matches_at(chars, j, suffix) {
+      return Some(slice_chars(chars, start, path_end))
+    }
+    i += 1
+  }
+  None
+}
+
+///|
+/// Match `export function (\w+)\(`
+fn find_export_function(source : String) -> String? {
+  let chars = source.to_array()
+  let n = chars.length()
+  let prefix = "export function ".to_array()
+  let mut i = 0
+  while i < n {
+    if !matches_at(chars, i, prefix) {
+      i += 1
+      continue
+    }
+    let start = i + prefix.length()
+    let mut j = start
+    while j < n && is_word_char(chars[j]) {
+      j += 1
+    }
+    if j > start && j < n && chars[j] == '(' {
+      return Some(slice_chars(chars, start, j))
+    }
+    i += 1
+  }
+  None
+}
+
+///|
+fn main {
+  let root = ".repos/faker/src/modules"
+  let groups = @fs.readdir(root)
+  groups.sort_by(String::lexical_compare)
+  let files : Map[String, Array[String]] = Map([])
+  let group_order : Array[String] = []
+  let manifest : Array[Json] = []
+  for group in groups {
+    let group_path = "\{root}/\{group}"
+    if !(@fs.kind(group_path) is Directory) {
+      continue
+    }
+    let entries = @fs.readdir(group_path)
+    entries.sort_by(String::lexical_compare)
+    for file in entries {
+      if !file.has_suffix(".ts") {
+        continue
+      }
+      let source = @fs.read_text("\{group_path}/\{file}")
+      guard find_locale_path(source) is Some(path) else { continue }
+      guard find_export_function(source) is Some(js) else {
+        fail("missing export function in \{group}/\{file}")
+      }
+      let raw_stem = file[:file.length() - 3].to_owned()
+      let name = raw_stem.replace_all(old="-", new="_")
+      let method_name = "\{group}_\{name}"
+      let (typ, body) = match find_record(path) {
+        Some(spec) => {
+          let buf = StringBuilder()
+          buf.write_string("  let value = self.sample_json(\"\{path}\")\n  {\n")
+          for f in spec.fields {
+            let call = if f.typ == "String" {
+              "json_string(json_field(value, \"\{f.key}\"))"
+            } else {
+              "json_int(json_field(value, \"\{f.key}\"))"
+            }
+            buf.write_string("    \{f.field}: \{call},\n")
+          }
+          buf.write_string("  }")
+          (spec.typ, buf.to_string())
+        }
+        None => ("String", "  self.sample(\"\{path}\")")
+      }
+      let block = "///|\n/// Sample `\{path}` from the configured locales.\npub fn Faker::\{method_name}(self : Faker) -> \{typ} raise {\n\{body}\n}\n"
+      match files.get(group) {
+        Some(blocks) => blocks.push(block)
+        None => {
+          files[group] = [block]
+          group_order.push(group)
+        }
+      }
+      manifest.push(
+        Json::array([
+          Json::string(method_name),
+          Json::string(group),
+          Json::string(raw_stem),
+          Json::string(js),
+        ]),
+      )
+    }
+  }
+  for group in group_order {
+    let blocks = files[group]
+    let content = "// Direct samplers ported from Faker. See LICENSE.\n" +
+      blocks.join("\n")
+    @fs.write_text("\{group}_data.mbt", content)
+  }
+  let records_out = StringBuilder()
+  for spec in record_specs {
+    records_out.write_string(
+      "///|\n#derive(ToJson)\npub struct \{spec.typ} {\n",
+    )
+    for f in spec.fields {
+      records_out.write_string("  \{f.field} : \{f.typ}\n")
+    }
+    records_out.write_string(
+      "}\n\n///|\npub extend \{spec.typ} with ToJson::{to_json}\n\n",
+    )
+  }
+  @fs.write_text("records.mbt", records_out.to_string())
+  @fs.write_text(
+    "scripts/data-methods.json",
+    Json::array(manifest).stringify(indent=2) + "\n",
+  )
+}

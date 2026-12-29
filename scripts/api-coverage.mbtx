@@ -1,0 +1,216 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+}
+----
+
+///|
+/// Emit the upstream-to-MoonBit API index and fail if a generator is missing.
+fn is_word_char(c : Char) -> Bool {
+  (c >= 'a' && c <= 'z') ||
+  (c >= 'A' && c <= 'Z') ||
+  (c >= '0' && c <= '9') ||
+  c == '_'
+}
+
+///|
+fn slice_chars(chars : Array[Char], start : Int32, end : Int32) -> String {
+  let out = StringBuilder()
+  for i = start; i < end; i = i + 1 {
+    out.write_char(chars[i])
+  }
+  out.to_string()
+}
+
+///|
+fn matches_at(chars : Array[Char], pos : Int32, literal : Array[Char]) -> Bool {
+  if pos + literal.length() > chars.length() {
+    return false
+  }
+  for i = 0; i < literal.length(); i = i + 1 {
+    if chars[pos + i] != literal[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn scan_pub_symbols(
+  source : String,
+  methods : Map[String, Bool],
+  functions : Map[String, Bool],
+) -> Unit {
+  let chars = source.to_array()
+  let n = chars.length()
+  let pub_fn = "pub fn".to_array()
+  let faker_prefix = " Faker::".to_array()
+  let mut i = 0
+  while i < n {
+    if !matches_at(chars, i, pub_fn) {
+      i += 1
+      continue
+    }
+    let mut j = i + pub_fn.length()
+    // Optional generic parameter list: `[...]`
+    if j < n && chars[j] == '[' {
+      j += 1
+      while j < n && chars[j] != ']' {
+        j += 1
+      }
+      if j >= n {
+        i += 1
+        continue
+      }
+      j += 1
+    }
+    if matches_at(chars, j, faker_prefix) {
+      let start = j + faker_prefix.length()
+      let mut k = start
+      while k < n && is_word_char(chars[k]) {
+        k += 1
+      }
+      if k > start {
+        methods[slice_chars(chars, start, k)] = true
+        i = k
+        continue
+      }
+    } else if j < n && chars[j] == ' ' {
+      let start = j + 1
+      let mut k = start
+      while k < n && is_word_char(chars[k]) {
+        k += 1
+      }
+      if k > start && k < n && chars[k] == '(' {
+        functions[slice_chars(chars, start, k)] = true
+        i = k + 1
+        continue
+      }
+    }
+    i += 1
+  }
+}
+
+///|
+fn to_camel_case(stem : String) -> String {
+  let out = StringBuilder()
+  let mut first = true
+  for part in stem.split("-") {
+    if first {
+      out.write_stringview(part)
+      first = false
+    } else {
+      let chars = part.to_array()
+      for idx = 0; idx < chars.length(); idx = idx + 1 {
+        let c = chars[idx]
+        if idx == 0 && c >= 'a' && c <= 'z' {
+          out.write_char(Int32::unsafe_to_char(c.to_int() - 32))
+        } else {
+          out.write_char(c)
+        }
+      }
+    }
+  }
+  out.to_string()
+}
+
+///|
+fn override_name(group : String, stem : String) -> String? {
+  match (group, stem) {
+    ("color", "color-by-csscolor-space") => Some("color_by_css_color_space")
+    ("number", "hex") => Some("number_hex")
+    ("number", "binary") => Some("number_binary")
+    ("number", "octal") => Some("number_octal")
+    ("string", "sample") => Some("string_sample")
+    _ => None
+  }
+}
+
+///|
+fn override_camel(group : String, stem : String) -> String? {
+  match (group, stem) {
+    ("finance", "credit-card-cvv") => Some("creditCardCVV")
+    ("color", "color-by-csscolor-space") => Some("colorByCSSColorSpace")
+    ("location", "nearby-gps-coordinate") => Some("nearbyGPSCoordinate")
+    _ => None
+  }
+}
+
+///|
+fn main {
+  let root = ".repos/faker/src/modules"
+  let root_files = @fs.readdir(".")
+  root_files.sort_by(String::lexical_compare)
+  let sources : Array[String] = []
+  for name in root_files {
+    if name.has_suffix(".mbt") {
+      sources.push(@fs.read_text(name))
+    }
+  }
+  let methods : Map[String, Bool] = Map([])
+  let functions : Map[String, Bool] = Map([])
+  scan_pub_symbols(sources.join("\n"), methods, functions)
+  let groups = @fs.readdir(root)
+  groups.sort_by(String::lexical_compare)
+  let rows : Array[String] = []
+  let missing : Array[String] = []
+  for group in groups {
+    let group_path = "\{root}/\{group}"
+    if !(@fs.kind(group_path) is Directory) {
+      continue
+    }
+    let files = @fs.readdir(group_path)
+    files.sort_by(String::lexical_compare)
+    for file in files {
+      if !file.has_suffix(".ts") {
+        continue
+      }
+      let raw_stem = file[:file.length() - 3].to_owned()
+      if raw_stem == "index" || raw_stem == "module" || raw_stem.has_prefix("_") {
+        continue
+      }
+      let stem = raw_stem.replace_all(old="-", new="_")
+      let name = match override_name(group, raw_stem) {
+        Some(n) => n
+        None =>
+          if group is ("number" | "string" | "datatype" | "helpers") {
+            stem
+          } else {
+            "\{group}_\{stem}"
+          }
+      }
+      let api = if methods.contains(name) {
+        "Faker::\{name}"
+      } else if functions.contains(name) {
+        name
+      } else {
+        missing.push("\{group}.\{raw_stem}")
+        "MISSING"
+      }
+      let camel = match override_camel(group, raw_stem) {
+        Some(c) => c
+        None => to_camel_case(raw_stem)
+      }
+      rows.push("| `\{group}.\{camel}` | `\{api}` |")
+    }
+  }
+  let header =
+    #|# Upstream API index
+    #|
+    #|Generated from the pinned checkout by `moon run --target native scripts/api-coverage.mbtx`.
+    #|Names describe the corresponding entry point; this is an API coverage inventory,
+    #|not a claim that every TypeScript overload or option is identical. See README.mbt.md
+    #|for intentional MoonBit adaptations and `pkg.generated.mbti` for signatures.
+    #|
+    #|| Upstream generator | MoonBit entry point |
+    #|| --- | --- |
+    #|
+  let text = header + rows.join("\n") + "\n"
+  @fs.write_text("API.md", text)
+  println(
+    "\{rows.length() - missing.length()}/\{rows.length()} generator entry points mapped; \{methods.length()} public Faker methods.",
+  )
+  if !missing.is_empty() {
+    fail("Missing: " + missing.join(", "))
+  }
+}
